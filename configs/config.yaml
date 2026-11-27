@@ -1,0 +1,57 @@
+# v1.0 — planning configuration; approve at kickoff, not experimentally validated.
+protocol_version: '1.0'
+seed: 42
+paths:
+  raw: data/raw/ml-latest-small
+  processed: data/processed/v1
+  results: results
+  figures: figures
+dataset:
+  name: ml-latest-small
+  url: https://files.grouplens.org/datasets/movielens/ml-latest-small.zip
+  sha256: null # R2 fills after downloading actual bytes
+  version: v1
+  min_ratings_per_user: 3
+split:
+  method: per_user_chronological
+  train_fraction: 0.70
+  validation_end_fraction: 0.85
+  sort_keys: [timestamp, movieId]
+evaluation:
+  relevance_threshold: 4.0
+  top_k: [5, 10]
+  primary_metric: recall_at_10
+  min_candidates: 10
+  candidate_catalog: fit_rated_items
+  fallback: popularity
+  short_history_max: 50
+models:
+  content:
+    similarity: [cosine, jaccard]
+  user_cf:
+    similarity: [pearson, cosine]
+    min_common_ratings: 3
+    neighbors: [10, 20, 40]
+  clustering:
+    algorithms: [kmeans, agglomerative_ward]
+    k: [2, 3, 4, 5, 6, 8]
+    kmeans_n_init: 10
+  association:
+    miners: [apriori, fpgrowth]
+    top_items: 200
+    min_support: [0.05, 0.08, 0.10]
+    min_confidence: [0.3, 0.5]
+    min_lift_exclusive: 1.0
+    max_len: 3
+    consequent_size: 1
+# Display-only settings; do not use these to fit or tune models.
+demo:
+  framework: streamlit
+  entrypoint: app.py
+  mode: precomputed
+  split: test
+  models: [popularity, content, user_cf, clustering, association]
+  data_summary: results/data_summary.json
+  benchmark: results/benchmark.csv
+  fixture_dir: tests/fixtures/demo
+  default_fixture_mode: false
