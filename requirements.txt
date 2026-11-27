@@ -1,0 +1,9 @@
+# Proposed dependencies from CONTRIBUTING.md; pin after environment smoke test.
+numpy
+pandas
+scikit-learn
+mlxtend
+PyYAML
+matplotlib
+pytest
+streamlit
