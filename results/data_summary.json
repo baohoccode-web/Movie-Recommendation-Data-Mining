@@ -13,7 +13,7 @@
   },
   "qc_summary": {
     "raw_movies_rows": 9742,
-    "invalid_movie_id_rows": 0,
+    "invalid_movies_movie_id_rows": 0,
     "invalid_title_rows": 0,
     "exact_duplicate_movies_dropped": 0,
     "no_genres_listed_movies": 34,
@@ -21,6 +21,7 @@
     "raw_ratings_rows": 100836,
     "invalid_schema_rows": 0,
     "invalid_user_id_rows": 0,
+    "invalid_ratings_movie_id_rows": 0,
     "invalid_rating_rows": 0,
     "invalid_timestamp_rows": 0,
     "unmatched_movie_rows": 0,

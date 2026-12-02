@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import hashlib
 import json
-import math
 from pathlib import Path
 import shutil
 import ssl
@@ -230,7 +229,7 @@ def clean_movies(movies_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]
     df = df.sort_values("movieId", kind="mergesort").reset_index(drop=True)
     qc_log = {
         "raw_movies_rows": raw_rows,
-        "invalid_movie_id_rows": invalid_movie_id_rows,
+        "invalid_movies_movie_id_rows": invalid_movie_id_rows,
         "invalid_title_rows": invalid_title_rows,
         "exact_duplicate_movies_dropped": exact_duplicates_dropped,
         "no_genres_listed_movies": missing_genres_count,
@@ -297,7 +296,7 @@ def clean_ratings(
         "raw_ratings_rows": raw_rows,
         "invalid_schema_rows": invalid_schema_rows,
         "invalid_user_id_rows": invalid_user_rows,
-        "invalid_movie_id_rows": invalid_movie_rows,
+        "invalid_ratings_movie_id_rows": invalid_movie_rows,
         "invalid_rating_rows": invalid_rating_rows,
         "invalid_timestamp_rows": invalid_timestamp_rows,
         "unmatched_movie_rows": unmatched_movie_rows,

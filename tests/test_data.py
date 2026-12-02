@@ -33,7 +33,7 @@ def test_clean_movies_normalizes_missing_genres_and_rejects_inconsistent_duplica
     cleaned, log = clean_movies(movies)
     assert cleaned["movieId"].tolist() == [1, 2]
     assert cleaned.loc[cleaned["movieId"] == 2, "genres"].iloc[0] == NO_GENRES_LABEL
-    assert log["invalid_movie_id_rows"] == 1
+    assert log["invalid_movies_movie_id_rows"] == 1
     assert log["invalid_title_rows"] == 1
     assert log["exact_duplicate_movies_dropped"] == 1
     assert log["no_genres_listed_movies"] == 1
