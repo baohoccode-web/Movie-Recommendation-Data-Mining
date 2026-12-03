@@ -1,0 +1,73 @@
+{
+  "dataset_version": "v1",
+  "protocol_version": "1.0",
+  "scope": "post_cleaning_summary_with_train_eda",
+  "n_users": 610,
+  "n_movies": 9742,
+  "n_rated_movies": 9724,
+  "n_ratings": 100836,
+  "split_counts": {
+    "train": 70316,
+    "validation": 15098,
+    "test": 15422
+  },
+  "qc_summary": {
+    "raw_movies_rows": 9742,
+    "invalid_movies_movie_id_rows": 0,
+    "invalid_title_rows": 0,
+    "exact_duplicate_movies_dropped": 0,
+    "no_genres_listed_movies": 34,
+    "cleaned_movies_rows": 9742,
+    "raw_ratings_rows": 100836,
+    "invalid_schema_rows": 0,
+    "invalid_user_id_rows": 0,
+    "invalid_ratings_movie_id_rows": 0,
+    "invalid_rating_rows": 0,
+    "invalid_timestamp_rows": 0,
+    "unmatched_movie_rows": 0,
+    "duplicate_user_movie_dropped": 0,
+    "cleaned_ratings_rows": 100836
+  },
+  "split_summary": {
+    "min_ratings_per_user": 3,
+    "dropped_users_below_min_ratings": 0,
+    "dropped_rows_below_min_ratings": 0,
+    "retained_users": 610,
+    "retained_items": 9724,
+    "train_rows": 70316,
+    "validation_rows": 15098,
+    "test_rows": 15422
+  },
+  "train_eda": {
+    "scope": "train_only",
+    "n_users": 610,
+    "n_items": 7525,
+    "n_ratings": 70316,
+    "sparsity": 0.984681,
+    "rating_distribution": {
+      "0.5": 865,
+      "1.0": 1891,
+      "1.5": 1127,
+      "2.0": 5210,
+      "2.5": 3825,
+      "3.0": 14208,
+      "3.5": 8737,
+      "4.0": 18891,
+      "4.5": 5888,
+      "5.0": 9674
+    },
+    "ratings_per_user": {
+      "min": 14,
+      "median": 49.0,
+      "mean": 115.2721,
+      "max": 1888
+    },
+    "ratings_per_item": {
+      "min": 1,
+      "median": 3.0,
+      "mean": 9.3443,
+      "max": 280
+    },
+    "no_genres_listed_movies": 10
+  }
+}
