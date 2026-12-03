@@ -7,8 +7,8 @@
   "n_rated_movies": 9724,
   "n_ratings": 100836,
   "split_counts": {
-    "train": 70312,
-    "validation": 15102,
+    "train": 70316,
+    "validation": 15098,
     "test": 15422
   },
   "qc_summary": {
@@ -34,16 +34,16 @@
     "dropped_rows_below_min_ratings": 0,
     "retained_users": 610,
     "retained_items": 9724,
-    "train_rows": 70312,
-    "validation_rows": 15102,
+    "train_rows": 70316,
+    "validation_rows": 15098,
     "test_rows": 15422
   },
   "train_eda": {
     "scope": "train_only",
     "n_users": 610,
     "n_items": 7525,
-    "n_ratings": 70312,
-    "sparsity": 0.984682,
+    "n_ratings": 70316,
+    "sparsity": 0.984681,
     "rating_distribution": {
       "0.5": 865,
       "1.0": 1891,
@@ -51,23 +51,23 @@
       "2.0": 5210,
       "2.5": 3825,
       "3.0": 14208,
-      "3.5": 8736,
-      "4.0": 18890,
+      "3.5": 8737,
+      "4.0": 18891,
       "4.5": 5888,
-      "5.0": 9672
+      "5.0": 9674
     },
     "ratings_per_user": {
       "min": 14,
       "median": 49.0,
-      "mean": 115.2656,
+      "mean": 115.2721,
       "max": 1888
     },
     "ratings_per_item": {
       "min": 1,
       "median": 3.0,
-      "mean": 9.3438,
+      "mean": 9.3443,
       "max": 280
     },
-    "no_genres_listed_movies": 34
+    "no_genres_listed_movies": 10
   }
 }

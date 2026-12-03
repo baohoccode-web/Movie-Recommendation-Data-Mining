@@ -38,6 +38,14 @@ Dự kiến khi script đã được viết:
 python scripts/00_prepare_data.py --config configs/config.yaml
 ```
 
+Script kiểm tra ZIP theo `dataset.sha256` và đối chiếu hai CSV với nội dung ZIP. Chế độ mặc định dùng lại ZIP hợp lệ và khôi phục CSV thiếu hoặc đã bị sửa từ ZIP đó. Dùng `--force-download` để thay ZIP lỗi bằng bản tải mới đã được xác thực. Với config đã khóa SHA-256, `--no-download` yêu cầu có cả ZIP đúng hash lẫn hai CSV khớp với ZIP.
+
+Trước khi chạy thí nghiệm chính thức, lấy manifest do R2 bàn giao và xác minh bốn CSV cùng JSON thống kê bằng lệnh sau.
+
+```bash
+python scripts/00_prepare_data.py --config configs/config.yaml --verify-only
+```
+
 Đường dẫn:
 
 ```text

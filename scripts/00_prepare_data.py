@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from _bootstrap import ROOT
-from recsys.common.data import prepare_dataset
+from recsys.common.data import load_config, prepare_dataset, verify_processed_artifacts
 
 
 def parse_args() -> argparse.Namespace:
@@ -16,31 +16,53 @@ def parse_args() -> argparse.Namespace:
         default=str(ROOT / "configs/config.yaml"),
         help="Path to YAML configuration file.",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--no-download",
         action="store_true",
-        help="Skip downloading and read existing CSVs from paths.raw.",
+        help="Use local files and require pinned raw CSVs to match the verified ZIP.",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--force-download",
         action="store_true",
-        help="Re-download the dataset archive even if raw CSVs exist.",
+        help="Download a fresh ZIP and replace the cache after verification.",
     )
-    parser.add_argument(
-        "--skip-sha-check",
+    mode.add_argument(
+        "--verify-only",
         action="store_true",
-        help="Skip verifying dataset.sha256 even when set in config.",
+        help="Verify existing processed CSVs and the JSON summary against their manifest.",
     )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if args.verify_only:
+        config = load_config(args.config)
+        manifest = verify_processed_artifacts(
+            ROOT / config["paths"]["processed"],
+            summary_path=ROOT / config["paths"]["results"] / "data_summary.json",
+        )
+        for key, expected in (
+            ("dataset_name", config["dataset"]["name"]),
+            ("dataset_version", config["dataset"]["version"]),
+            ("protocol_version", config["protocol_version"]),
+        ):
+            if manifest.get(key) != str(expected):
+                raise ValueError(f"Manifest {key} does not match config: expected {expected}")
+        expected_zip_hash = config["dataset"].get("sha256")
+        if (
+            expected_zip_hash is not None
+            and manifest["hashes"].get("zip_sha256") != expected_zip_hash.lower()
+        ):
+            raise ValueError("Manifest ZIP SHA-256 does not match dataset.sha256 in config")
+        print(f"Verified manifest hashes for {manifest['dataset_name']} ({manifest['dataset_version']})")
+        return
+
     manifest = prepare_dataset(
         config_path=args.config,
         download=not args.no_download,
         force_download=args.force_download,
-        skip_sha_check=args.skip_sha_check,
         root_dir=ROOT,
     )
     counts = manifest["counts"]
@@ -56,7 +78,7 @@ def main() -> None:
     )
     print(f"ZIP SHA-256: {hashes['zip_sha256']}")
     print(f"Train CSV SHA-256: {hashes['train_csv_sha256']}")
-    print("Outputs written: data/processed/v1/manifest.json, results/data_summary.json")
+    print("Outputs written: four processed CSVs, manifest.json and data_summary.json")
 
 
 if __name__ == "__main__":

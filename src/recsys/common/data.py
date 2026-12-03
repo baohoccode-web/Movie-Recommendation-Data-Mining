@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from fractions import Fraction
 import hashlib
+from io import BytesIO
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import ssl
 import subprocess
+from tempfile import TemporaryDirectory
 from typing import Any
 import urllib.request
 import zipfile
@@ -25,6 +28,8 @@ import yaml
 NO_GENRES_LABEL = "(no genres listed)"
 REQUIRED_MOVIES_COLS = ("movieId", "title", "genres")
 REQUIRED_RATINGS_COLS = ("userId", "movieId", "rating", "timestamp")
+RAW_CSV_NAMES = ("movies.csv", "ratings.csv")
+PROCESSED_CSV_NAMES = ("movies", "train", "validation", "test")
 
 
 def load_config(config_path: str | Path) -> dict[str, Any]:
@@ -51,18 +56,16 @@ def _resolve_path(path_value: str | Path, root_dir: Path) -> Path:
     return path if path.is_absolute() else root_dir / path
 
 
-def _get_git_commit(root_dir: Path) -> str | None:
+def _get_git_provenance(root_dir: Path) -> tuple[str | None, bool | None]:
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=root_dir,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip() or None
+        options = {"cwd": root_dir, "capture_output": True, "text": True, "check": True}
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], **options).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], **options
+        ).stdout
+        return commit, bool(dirty)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, None
 
 
 def _is_positive_int_series(series: pd.Series) -> pd.Series:
@@ -112,80 +115,109 @@ def _download_file(url: str, dest: Path, timeout: int = 60) -> None:
         raise
 
 
+def _read_movielens_zip(
+    zip_path: Path, expected_sha256: str | None
+) -> tuple[str, dict[str, bytes]]:
+    # Check and open the same byte snapshot, even if the cached ZIP is replaced.
+    zip_bytes = zip_path.read_bytes()
+    zip_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+    if expected_sha256 is not None and zip_sha256 != expected_sha256.lower():
+        raise ValueError(
+            f"SHA-256 mismatch for {zip_path}: got {zip_sha256}, expected "
+            f"{expected_sha256}. Obtain the correct archive or use --force-download."
+        )
+
+    with zipfile.ZipFile(BytesIO(zip_bytes)) as archive:
+        files = {}
+        for name in RAW_CSV_NAMES:
+            members = [
+                member
+                for member in archive.infolist()
+                if not member.is_dir() and PurePosixPath(member.filename).name == name
+            ]
+            if len(members) != 1:
+                raise ValueError(f"Expected exactly one {name} in {zip_path}")
+            # Write only the two fixed output names, never archive member paths.
+            files[name] = archive.read(members[0])
+    return zip_sha256, files
+
+
+def _prepare_movielens_source(
+    url: str,
+    raw_dir: str | Path,
+    expected_sha256: str | None,
+    force_download: bool,
+    allow_download: bool,
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    raw_path = Path(raw_dir)
+    zip_path = raw_path.parent / f"{raw_path.name}.zip"
+    zip_sha256 = None
+    if force_download and not allow_download:
+        raise ValueError("force_download requires downloading to be enabled")
+
+    have_archive = zip_path.is_file()
+    have_local_csvs = all((raw_path / name).is_file() for name in RAW_CSV_NAMES)
+    need_archive = expected_sha256 is not None or not have_local_csvs
+    downloaded = allow_download and (force_download or (not have_archive and need_archive))
+    if downloaded:
+        if not url.startswith(("https://", "http://")):
+            raise ValueError(f"Unsupported dataset URL scheme: {url}")
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=raw_path.parent) as temp_dir:
+            staged_zip = Path(temp_dir) / zip_path.name
+            _download_file(url, staged_zip)
+            zip_sha256, files = _read_movielens_zip(staged_zip, expected_sha256)
+            staged_zip.replace(zip_path)
+    elif have_archive:
+        zip_sha256, files = _read_movielens_zip(zip_path, expected_sha256)
+    elif expected_sha256 is not None:
+        raise FileNotFoundError(
+            f"Missing required ZIP archive {zip_path} for SHA-256 verification. "
+            "Run with downloading enabled or put a verified archive at that path."
+        )
+    else:
+        # An explicitly unpinned configuration can load standalone local fixtures.
+        files = {name: (raw_path / name).read_bytes() for name in RAW_CSV_NAMES}
+
+    if zip_sha256 is not None:
+        for name, contents in files.items():
+            target = raw_path / name
+            if target.is_file() and target.read_bytes() == contents:
+                continue
+            if not allow_download:
+                raise ValueError(
+                    f"Missing or modified raw CSV {target}; it must match {zip_path}. "
+                    "Run with downloading enabled to restore the CSV from the verified ZIP."
+                )
+            raw_path.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=raw_path) as temp_dir:
+                staged_csv = Path(temp_dir) / name
+                staged_csv.write_bytes(contents)
+                staged_csv.replace(target)
+
+    return {
+        "raw_dir": str(raw_path),
+        "zip_path": str(zip_path) if zip_sha256 is not None else None,
+        "zip_sha256": zip_sha256,
+        "downloaded": downloaded,
+        "downloaded_at_utc": (
+            datetime.fromtimestamp(zip_path.stat().st_mtime, tz=timezone.utc).isoformat()
+            if zip_sha256 is not None else None
+        ),
+    }, files
+
+
 def download_movielens(
     url: str,
     raw_dir: str | Path,
     expected_sha256: str | None = None,
     force_download: bool = False,
-    skip_sha_check: bool = False,
 ) -> dict[str, Any]:
-    """Download and extract MovieLens CSVs safely into ``raw_dir``.
-
-    Returns a dictionary containing paths, ``zip_sha256`` (when available), and
-    whether a fresh download occurred.
-    """
-    raw_path = Path(raw_dir)
-    raw_path.mkdir(parents=True, exist_ok=True)
-    zip_path = raw_path.parent / f"{raw_path.name}.zip"
-    movies_path = raw_path / "movies.csv"
-    ratings_path = raw_path / "ratings.csv"
-
-    downloaded = False
-    if force_download or not (movies_path.exists() and ratings_path.exists()):
-        if not url.startswith(("https://", "http://")):
-            raise ValueError(f"Unsupported dataset URL scheme: {url}")
-        _download_file(url, zip_path)
-        downloaded = True
-
-    zip_sha256: str | None = sha256_file(zip_path) if zip_path.exists() else None
-    if expected_sha256 and not skip_sha_check:
-        if zip_sha256 is None:
-            raise FileNotFoundError(
-                f"Expected zip archive at {zip_path} to verify SHA-256."
-            )
-        if zip_sha256.lower() != expected_sha256.lower():
-            raise ValueError(
-                f"SHA-256 mismatch for {zip_path}: got {zip_sha256}, "
-                f"expected {expected_sha256}"
-            )
-
-    if zip_path.exists() and (downloaded or not (movies_path.exists() and ratings_path.exists())):
-        _extract_movielens_zip(zip_path, raw_path)
-
-    if not movies_path.exists() or not ratings_path.exists():
-        raise FileNotFoundError(
-            f"Missing required CSVs in {raw_path}: movies.csv and ratings.csv"
-        )
-
-    return {
-        "raw_dir": str(raw_path),
-        "zip_path": str(zip_path) if zip_path.exists() else None,
-        "zip_sha256": zip_sha256,
-        "downloaded": downloaded,
-        "downloaded_at_utc": (
-            datetime.now(timezone.utc).isoformat()
-            if downloaded
-            else datetime.fromtimestamp(
-                ratings_path.stat().st_mtime, tz=timezone.utc
-            ).isoformat()
-        ),
-    }
-
-
-def _extract_movielens_zip(zip_path: Path, raw_dir: Path) -> None:
-    raw_resolved = raw_dir.resolve()
-    with zipfile.ZipFile(zip_path, "r") as archive:
-        for member in archive.infolist():
-            if member.is_dir():
-                continue
-            member_name = Path(member.filename).name
-            if not member_name:
-                continue
-            target_path = (raw_dir / member_name).resolve()
-            if target_path.parent != raw_resolved:
-                raise ValueError(f"Unsafe zip member path: {member.filename}")
-            with archive.open(member, "r") as src, target_path.open("wb") as dst:
-                dst.write(src.read())
+    """Obtain a valid MovieLens archive and restore required CSVs when needed."""
+    info, _ = _prepare_movielens_source(
+        url, raw_dir, expected_sha256, force_download, allow_download=True
+    )
+    return info
 
 
 def clean_movies(movies_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -209,8 +241,6 @@ def clean_movies(movies_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]
     df["title"] = title_str.loc[valid_title_mask].astype(str)
 
     genres_str = df["genres"].astype("string").str.strip()
-    missing_genres_mask = genres_str.isna() | (genres_str == "") | (genres_str == NO_GENRES_LABEL)
-    missing_genres_count = int(missing_genres_mask.sum())
     df["genres"] = genres_str.fillna(NO_GENRES_LABEL).replace("", NO_GENRES_LABEL).astype(str)
 
     inconsistent = df.groupby("movieId")[["title", "genres"]].nunique()
@@ -232,7 +262,7 @@ def clean_movies(movies_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]
         "invalid_movies_movie_id_rows": invalid_movie_id_rows,
         "invalid_title_rows": invalid_title_rows,
         "exact_duplicate_movies_dropped": exact_duplicates_dropped,
-        "no_genres_listed_movies": missing_genres_count,
+        "no_genres_listed_movies": int(df["genres"].eq(NO_GENRES_LABEL).sum()),
         "cleaned_movies_rows": len(df),
     }
     return df, qc_log
@@ -309,12 +339,14 @@ def clean_ratings(
 def split_per_user_chronological(
     ratings_df: pd.DataFrame,
     min_ratings_per_user: int = 3,
-    train_fraction: float = 0.70,
-    validation_end_fraction: float = 0.85,
+    train_fraction: float | str = 0.70,
+    validation_end_fraction: float | str = 0.85,
     sort_keys: Sequence[str] = ("timestamp", "movieId"),
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, int]]:
     """Split cleaned ratings per user chronologically into train/validation/test."""
-    if not (0.0 < train_fraction < validation_end_fraction < 1.0):
+    train_ratio = Fraction(str(train_fraction))
+    validation_ratio = Fraction(str(validation_end_fraction))
+    if not (0 < train_ratio < validation_ratio < 1):
         raise ValueError(
             "Fractions must satisfy 0 < train_fraction < validation_end_fraction < 1"
         )
@@ -332,11 +364,16 @@ def split_per_user_chronological(
     order_cols = ["userId", *list(sort_keys)]
     filtered = filtered.sort_values(order_cols, kind="mergesort").reset_index(drop=True)
 
-    group_sizes = filtered.groupby("userId", sort=False)["movieId"].transform("size").to_numpy()
     within_pos = filtered.groupby("userId", sort=False).cumcount().to_numpy()
 
-    train_end = np.floor(train_fraction * group_sizes).astype("int64")
-    val_end = np.floor(validation_end_fraction * group_sizes).astype("int64")
+    def cutoff(ratio: Fraction) -> np.ndarray:
+        by_user = user_counts.loc[kept_users].map(
+            lambda size: int(size) * ratio.numerator // ratio.denominator
+        )
+        return filtered["userId"].map(by_user).to_numpy()
+
+    train_end = cutoff(train_ratio)
+    val_end = cutoff(validation_ratio)
 
     train_mask = within_pos < train_end
     val_mask = (within_pos >= train_end) & (within_pos < val_end)
@@ -438,7 +475,9 @@ def build_data_summary(
             "ratings_per_user": _series_distribution_stats(user_counts),
             "ratings_per_item": _series_distribution_stats(item_counts),
             "no_genres_listed_movies": int(
-                (movies_df["genres"] == NO_GENRES_LABEL).sum()
+                movies_df.loc[movies_df["movieId"].isin(item_counts.index), "genres"]
+                .eq(NO_GENRES_LABEL)
+                .sum()
             ),
         },
     }
@@ -448,7 +487,6 @@ def prepare_dataset(
     config_path: str | Path,
     download: bool = True,
     force_download: bool = False,
-    skip_sha_check: bool = False,
     root_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run full data preparation pipeline and return the generated manifest."""
@@ -467,37 +505,11 @@ def prepare_dataset(
     raw_dir = _resolve_path(paths_cfg["raw"], repo_root)
     processed_dir = _resolve_path(paths_cfg["processed"], repo_root)
     results_dir = _resolve_path(paths_cfg["results"], repo_root)
-    processed_dir.mkdir(parents=True, exist_ok=True)
-    results_dir.mkdir(parents=True, exist_ok=True)
-
-    if download:
-        download_info = download_movielens(
-            url=dataset_cfg["url"],
-            raw_dir=raw_dir,
-            expected_sha256=dataset_cfg.get("sha256"),
-            force_download=force_download,
-            skip_sha_check=skip_sha_check,
-        )
-    else:
-        zip_path = raw_dir.parent / f"{raw_dir.name}.zip"
-        zip_sha = sha256_file(zip_path) if zip_path.exists() else None
-        download_info = {
-            "raw_dir": str(raw_dir),
-            "zip_path": str(zip_path) if zip_path.exists() else None,
-            "zip_sha256": zip_sha,
-            "downloaded": False,
-            "downloaded_at_utc": None,
-        }
-
-    raw_movies_path = raw_dir / "movies.csv"
-    raw_ratings_path = raw_dir / "ratings.csv"
-    if not raw_movies_path.exists() or not raw_ratings_path.exists():
-        raise FileNotFoundError(
-            f"Raw dataset files not found in {raw_dir}. Run with download enabled."
-        )
-
-    raw_movies_df = pd.read_csv(raw_movies_path)
-    raw_ratings_df = pd.read_csv(raw_ratings_path)
+    download_info, raw_files = _prepare_movielens_source(
+        dataset_cfg["url"], raw_dir, dataset_cfg.get("sha256"), force_download, download
+    )
+    raw_movies_df = pd.read_csv(BytesIO(raw_files["movies.csv"]))
+    raw_ratings_df = pd.read_csv(BytesIO(raw_files["ratings.csv"]))
 
     cleaned_movies_df, movies_qc = clean_movies(raw_movies_df)
     valid_movie_ids = set(cleaned_movies_df["movieId"].tolist())
@@ -506,20 +518,10 @@ def prepare_dataset(
     train_df, val_df, test_df, split_log = split_per_user_chronological(
         cleaned_ratings_df,
         min_ratings_per_user=int(dataset_cfg["min_ratings_per_user"]),
-        train_fraction=float(split_cfg["train_fraction"]),
-        validation_end_fraction=float(split_cfg["validation_end_fraction"]),
+        train_fraction=split_cfg["train_fraction"],
+        validation_end_fraction=split_cfg["validation_end_fraction"],
         sort_keys=tuple(split_cfg["sort_keys"]),
     )
-
-    out_movies = processed_dir / "movies.csv"
-    out_train = processed_dir / "train.csv"
-    out_val = processed_dir / "validation.csv"
-    out_test = processed_dir / "test.csv"
-
-    cleaned_movies_df.to_csv(out_movies, index=False, lineterminator="\n")
-    train_df.to_csv(out_train, index=False, lineterminator="\n")
-    val_df.to_csv(out_val, index=False, lineterminator="\n")
-    test_df.to_csv(out_test, index=False, lineterminator="\n")
 
     qc_log = {**movies_qc, **ratings_qc}
     data_summary = build_data_summary(
@@ -533,62 +535,114 @@ def prepare_dataset(
         dataset_version=str(dataset_cfg["version"]),
         protocol_version=str(config["protocol_version"]),
     )
-    summary_path = results_dir / "data_summary.json"
-    with summary_path.open("w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data_summary, handle, indent=2)
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    git_commit, git_worktree_dirty = _get_git_provenance(repo_root)
+    with (
+        TemporaryDirectory(dir=processed_dir) as processed_temp,
+        TemporaryDirectory(dir=results_dir) as results_temp,
+    ):
+        staged_paths = [Path(processed_temp) / f"{name}.csv" for name in PROCESSED_CSV_NAMES]
+        for frame, path in zip((cleaned_movies_df, train_df, val_df, test_df), staged_paths):
+            frame.to_csv(path, index=False, lineterminator="\n")
+
+        summary_path = Path(results_temp) / "data_summary.json"
+        _write_json(summary_path, data_summary)
+
+        manifest = {
+            "dataset_name": dataset_cfg["name"],
+            "dataset_version": str(dataset_cfg["version"]),
+            "protocol_version": str(config["protocol_version"]),
+            "source_url": dataset_cfg["url"],
+            "downloaded_at_utc": download_info["downloaded_at_utc"],
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "git_commit": git_commit,
+            "git_worktree_dirty": git_worktree_dirty,
+            "hashes": {
+                "zip_sha256": download_info["zip_sha256"],
+                "raw_movies_sha256": hashlib.sha256(raw_files["movies.csv"]).hexdigest(),
+                "raw_ratings_sha256": hashlib.sha256(raw_files["ratings.csv"]).hexdigest(),
+                **{f"{path.stem}_csv_sha256": sha256_file(path) for path in staged_paths},
+                "data_summary_json_sha256": sha256_file(summary_path),
+            },
+            "counts": {
+                "raw_movies_rows": movies_qc["raw_movies_rows"],
+                "raw_ratings_rows": ratings_qc["raw_ratings_rows"],
+                "cleaned_movies_rows": movies_qc["cleaned_movies_rows"],
+                "cleaned_ratings_rows": ratings_qc["cleaned_ratings_rows"],
+                "cleaned_users": int(cleaned_ratings_df["userId"].nunique()),
+                "cleaned_rated_movies": int(cleaned_ratings_df["movieId"].nunique()),
+                "split_users": split_log["retained_users"],
+                "split_items": split_log["retained_items"],
+                "train_rows": len(train_df),
+                "validation_rows": len(val_df),
+                "test_rows": len(test_df),
+            },
+            "qc_log": qc_log,
+            "split_log": split_log,
+        }
+
+        manifest_path = Path(processed_temp) / "manifest.json"
+        _write_json(manifest_path, manifest)
+        for path in staged_paths:
+            path.replace(processed_dir / path.name)
+        summary_path.replace(results_dir / summary_path.name)
+        manifest_path.replace(processed_dir / manifest_path.name)
+
+    return manifest
+
+
+def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        json.dump(payload, handle, indent=2)
         handle.write("\n")
 
-    manifest = {
-        "dataset_name": dataset_cfg["name"],
-        "dataset_version": str(dataset_cfg["version"]),
-        "protocol_version": str(config["protocol_version"]),
-        "source_url": dataset_cfg["url"],
-        "downloaded_at_utc": download_info["downloaded_at_utc"],
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "git_commit": _get_git_commit(repo_root),
-        "hashes": {
-            "zip_sha256": download_info["zip_sha256"],
-            "raw_movies_sha256": sha256_file(raw_movies_path),
-            "raw_ratings_sha256": sha256_file(raw_ratings_path),
-            "movies_csv_sha256": sha256_file(out_movies),
-            "train_csv_sha256": sha256_file(out_train),
-            "validation_csv_sha256": sha256_file(out_val),
-            "test_csv_sha256": sha256_file(out_test),
-            "data_summary_json_sha256": sha256_file(summary_path),
-        },
-        "counts": {
-            "raw_movies_rows": movies_qc["raw_movies_rows"],
-            "raw_ratings_rows": ratings_qc["raw_ratings_rows"],
-            "cleaned_movies_rows": movies_qc["cleaned_movies_rows"],
-            "cleaned_ratings_rows": ratings_qc["cleaned_ratings_rows"],
-            "cleaned_users": int(cleaned_ratings_df["userId"].nunique()),
-            "cleaned_rated_movies": int(cleaned_ratings_df["movieId"].nunique()),
-            "split_users": split_log["retained_users"],
-            "split_items": split_log["retained_items"],
-            "train_rows": len(train_df),
-            "validation_rows": len(val_df),
-            "test_rows": len(test_df),
-        },
-        "qc_log": qc_log,
-        "split_log": split_log,
-    }
-    manifest_path = processed_dir / "manifest.json"
-    with manifest_path.open("w", encoding="utf-8", newline="\n") as handle:
-        json.dump(manifest, handle, indent=2)
-        handle.write("\n")
 
+def _read_manifest(processed_dir: Path) -> dict[str, Any]:
+    with (processed_dir / "manifest.json").open("r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("hashes"), dict):
+        raise ValueError(f"Missing or invalid hashes in {processed_dir / 'manifest.json'}")
+    return manifest
+
+
+def _verified_artifact_bytes(path: Path, hashes: Mapping[str, Any], key: str) -> bytes:
+    expected = hashes.get(key)
+    if not isinstance(expected, str) or len(expected) != 64:
+        raise ValueError(f"Missing or invalid manifest SHA-256 ({key}) for {path}")
+    contents = path.read_bytes()
+    actual = hashlib.sha256(contents).hexdigest()
+    if actual != expected.lower():
+        raise ValueError(f"SHA-256 mismatch for {path}: got {actual}, expected {expected}")
+    return contents
+
+
+def verify_processed_artifacts(
+    processed_dir: str | Path, *, summary_path: str | Path | None = None
+) -> dict[str, Any]:
+    """Verify all four CSVs and, when provided, the summary against the manifest."""
+    base = Path(processed_dir)
+    manifest = _read_manifest(base)
+    for name in PROCESSED_CSV_NAMES:
+        _verified_artifact_bytes(base / f"{name}.csv", manifest["hashes"], f"{name}_csv_sha256")
+    if summary_path is not None:
+        _verified_artifact_bytes(Path(summary_path), manifest["hashes"], "data_summary_json_sha256")
     return manifest
 
 
 def load_processed_splits(
     processed_dir: str | Path,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """Load processed ``movies``, ``train``, ``validation``, ``test`` and ``manifest``."""
+    """Load the four CSVs after verifying their bytes against the manifest."""
     base = Path(processed_dir)
-    movies = pd.read_csv(base / "movies.csv")
-    train = pd.read_csv(base / "train.csv")
-    validation = pd.read_csv(base / "validation.csv")
-    test = pd.read_csv(base / "test.csv")
-    with (base / "manifest.json").open("r", encoding="utf-8") as handle:
-        manifest = json.load(handle)
-    return movies, train, validation, test, manifest
+    manifest = _read_manifest(base)
+
+    def load_csv(name: str) -> pd.DataFrame:
+        contents = _verified_artifact_bytes(
+            base / f"{name}.csv", manifest["hashes"], f"{name}_csv_sha256"
+        )
+        return pd.read_csv(BytesIO(contents))
+
+    return (
+        load_csv("movies"), load_csv("train"), load_csv("validation"), load_csv("test"), manifest
+    )
