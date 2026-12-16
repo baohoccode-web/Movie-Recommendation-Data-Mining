@@ -1,0 +1,85 @@
+{
+  "seed": 42,
+  "protocol_version": "1.0",
+  "config": {
+    "evaluation": {
+      "relevance_threshold": 4.0,
+      "top_k": [
+        5,
+        10
+      ],
+      "primary_metric": "recall_at_10",
+      "min_candidates": 10,
+      "candidate_catalog": "fit_rated_items",
+      "fallback": "popularity",
+      "short_history_max": 50
+    },
+    "split": {
+      "method": "per_user_chronological",
+      "train_fraction": 0.7,
+      "validation_end_fraction": 0.85,
+      "sort_keys": [
+        "timestamp",
+        "movieId"
+      ]
+    },
+    "selected_params": {
+      "algorithm": "kmeans",
+      "k": 5,
+      "config_id": "kmeans_k5"
+    }
+  },
+  "dataset": {
+    "name": "ml-latest-small",
+    "version": "v1",
+    "zip_sha256": "696d65a3dfceac7c45750ad32df2c259311949efec81f0f144fdfb91ebc9e436"
+  },
+  "split_hashes": {
+    "train": "0eee30365a9097cfe2b5545032936dc8726e953af87ac57a2186eb39f9938853",
+    "validation": "19cbe6679fa147de3254825357b5273ac2c286007939753105a590e47e12e90c",
+    "test": "e9b4b435495b2c39913fcb931c14937b7d91842f6dacf5a9b80dd403776eb513"
+  },
+  "cohort": {
+    "validation": {
+      "hash": "9173bcf5c3d60194a7a1a07b777a91e11eb061fb2ee88e09b2d202c3c90471eb",
+      "split": "validation",
+      "n_users_cohort": 581,
+      "n_catalog_items": 7525,
+      "n_relevant_holdout": 6869,
+      "n_relevant_outside_fit_catalog": 424,
+      "dropped_users": {
+        "no_fit_history": 0,
+        "no_relevant_candidate": 29,
+        "too_few_candidates": 0
+      }
+    },
+    "test": {
+      "hash": "3b6a761fcf59a5bacfe2c3712c98518b3d65678f162d8772848bf1cec3a68d04",
+      "split": "test",
+      "n_users_cohort": 585,
+      "n_catalog_items": 8601,
+      "n_relevant_holdout": 7258,
+      "n_relevant_outside_fit_catalog": 476,
+      "dropped_users": {
+        "no_fit_history": 0,
+        "no_relevant_candidate": 25,
+        "too_few_candidates": 0
+      }
+    }
+  },
+  "commit": "4de52eb107ef3f258ef304a33d998b8fda474a88",
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "pandas": "3.1.2",
+    "numpy": "2.5.5",
+    "scikit_learn": "1.10.0"
+  },
+  "created_at": "2026-12-16T14:36:56+00:00",
+  "status": "completed",
+  "wrapper_log": {
+    "validation": {},
+    "test": {}
+  }
+}
