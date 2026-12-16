@@ -67,7 +67,7 @@
       }
     }
   },
-  "commit": "128f6a8b11ef4346dfd91dbccb8dc43f3e197a71",
+  "commit": "4de52eb107ef3f258ef304a33d998b8fda474a88",
   "environment": {
     "python": "3.13.5",
     "platform": "Windows-11-10.0.26300-SP0",
@@ -76,7 +76,7 @@
     "numpy": "2.5.5",
     "scikit_learn": "1.10.0"
   },
-  "created_at": "2026-12-16T05:22:11+00:00",
+  "created_at": "2026-12-16T14:36:56+00:00",
   "status": "completed",
   "wrapper_log": {
     "validation": {},
