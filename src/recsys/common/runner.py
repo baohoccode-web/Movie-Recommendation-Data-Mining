@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import platform
 import subprocess
@@ -126,13 +127,16 @@ def evaluate_model(
     wrapper_log: dict[str, int] = {}
     recommend_seconds = 0.0
     for user_id in stage.cohort:
-        candidates = stage.candidates(user_id)
+        # Fix review #1: freeze the candidate set BEFORE calling the model and hand the
+        # model its own copy, so a model that mutates the list in place cannot make
+        # already-rated movies pass the check below.
+        candidates = tuple(stage.candidates(user_id))
+        candidate_set = frozenset(candidates)
         t1 = time.perf_counter()
-        items = model.recommend(user_id, candidates, top_k=top_k)
+        items = list(model.recommend(user_id, list(candidates), top_k=top_k))
         recommend_seconds += time.perf_counter() - t1
-        candidate_set = set(candidates)
         fallback = [] if is_baseline else baseline.recommend(
-            user_id, candidates, top_k=top_k + len(items)
+            user_id, list(candidates), top_k=top_k + len(items)
         )
         final = finalize_recommendations(items, candidate_set, fallback, top_k, wrapper_log)
         for rank, (movie_id, score, source) in enumerate(final, start=1):
@@ -165,6 +169,11 @@ def run_validation_grid(
     """Evaluate every (config_id, factory) on validation. Order ``grid`` simple → complex."""
     if stage.split != "validation":
         raise ValueError("The grid must only be run on the validation stage")
+    if not grid:
+        raise ValueError("Empty grid")
+    # Fix review #3: an empty cohort makes every metric NaN -> never select, never go to test.
+    if not stage.cohort:
+        raise ValueError("Validation cohort is empty; cannot select a configuration")
     rows, best_id, best_run = [], None, None
     for config_id, factory in grid:
         run = evaluate_model(factory, model_name, fit_ratings, movies, stage, config)
@@ -178,8 +187,13 @@ def run_validation_grid(
             "fit_seconds": round(run.fit_seconds, 4),
         })
         logger.info("%s %s recall@10=%.4f", model_name, config_id, recall)
+        if math.isnan(recall):
+            logger.warning("%s %s has NaN recall@10; excluded from selection", model_name, config_id)
+            continue
         if best_run is None or recall > best_run.metric("recall"):
             best_id, best_run = config_id, run
+    if best_run is None:
+        raise ValueError("No configuration has a valid (non-NaN) validation Recall@10")
     return pd.DataFrame(rows, columns=GRID_COLUMNS), best_id, best_run
 
 
@@ -217,9 +231,22 @@ def build_run_info(
     status: str = "completed",
 ) -> dict[str, Any]:
     hashes = (manifest or {}).get("hashes", {})
+    # Fix review #2: config and data manifest must describe the same protocol/dataset;
+    # refuse to write a run.json that silently picks one of two conflicting versions.
+    protocol_version = str(config["protocol_version"])
+    dataset_version = str(config["dataset"]["version"])
+    if manifest:
+        for key, expected in (("protocol_version", protocol_version),
+                              ("dataset_version", dataset_version)):
+            found = manifest.get(key)
+            if found is not None and str(found) != expected:
+                raise ValueError(
+                    f"{key} mismatch: config={expected!r}, data manifest={found!r}. "
+                    "Re-run 00_prepare_data.py or fix the config."
+                )
     return {
         "seed": config.get("seed"),
-        "protocol_version": config.get("protocol_version"),
+        "protocol_version": protocol_version,
         "config": {
             "evaluation": config.get("evaluation"),
             "split": config.get("split"),
@@ -227,7 +254,7 @@ def build_run_info(
         },
         "dataset": {
             "name": (manifest or {}).get("dataset_name", config["dataset"]["name"]),
-            "version": (manifest or {}).get("dataset_version", config["dataset"]["version"]),
+            "version": dataset_version,
             "zip_sha256": hashes.get("zip_sha256"),
         },
         "split_hashes": {

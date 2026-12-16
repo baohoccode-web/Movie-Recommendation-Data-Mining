@@ -133,3 +133,74 @@ def test_per_user_metrics_top5_is_prefix_of_top10():
     assert pu.loc[pu.k == 5, "hits"].item() == 0
     assert pu.loc[pu.k == 10, "hits"].item() == 1
     assert pu.loc[pu.k == 10, "recall"].item() == 1.0
+
+
+# ---------------- review fixes (R1, PR review 2026-12-16) ----------------
+class _MutatingModel:
+    """Malicious model: rewrites the candidate list in place to include seen movies."""
+
+    def fit(self, fit_ratings, movies, config):
+        return self
+
+    def recommend(self, user_id, candidates, top_k=10):
+        candidates.clear()
+        candidates.extend([1, 2, 3, 4])  # 1 and 2 were already rated by user 1
+        return [(1, 9.0), (2, 8.0), (3, 7.0)]
+
+
+def test_runner_rejects_seen_items_even_if_model_mutates_candidates(stage_data):
+    fit, hold = stage_data
+    st = build_stage(fit, hold, CONFIG, "validation")
+    run = evaluate_model(_MutatingModel, "evil", fit, pd.DataFrame(), st, CONFIG)
+    recs = run.predictions.loc[run.predictions["userId"] == 1, "movieId"].tolist()
+    assert 1 not in recs and 2 not in recs
+    assert recs == [3, 4]
+    assert run.wrapper_log["dropped_not_candidate"] == 2
+    assert st.candidates(1) == [3, 4]  # shared stage was not corrupted either
+
+
+def test_run_info_rejects_protocol_mismatch(stage_data, tmp_path):
+    from recsys.common.runner import build_run_info
+    fit, hold = stage_data
+    st = build_stage(fit, hold, CONFIG, "validation")
+    cfg = {**CONFIG, "protocol_version": "1.0", "dataset": {"name": "x", "version": "v1"}}
+    ok = build_run_info(cfg, {"protocol_version": "1.0", "dataset_version": "v1", "hashes": {}},
+                        [st], {}, tmp_path)
+    assert ok["protocol_version"] == "1.0"
+    with pytest.raises(ValueError, match="protocol_version mismatch"):
+        build_run_info(cfg, {"protocol_version": "0.2", "dataset_version": "v1", "hashes": {}},
+                       [st], {}, tmp_path)
+    with pytest.raises(ValueError, match="dataset_version mismatch"):
+        build_run_info(cfg, {"protocol_version": "1.0", "dataset_version": "v2", "hashes": {}},
+                       [st], {}, tmp_path)
+
+
+def test_grid_refuses_empty_validation_cohort():
+    from recsys.common.runner import run_validation_grid
+    fit = ratings([(1, 1, 5.0, 1), (1, 2, 5.0, 2)])
+    hold = ratings([(1, 1, 5.0, 3)])  # only an already-seen item -> nobody in cohort
+    st = build_stage(fit, hold, CONFIG, "validation")
+    assert st.cohort == []
+    with pytest.raises(ValueError, match="cohort is empty"):
+        run_validation_grid([("a", _EmptyModel), ("b", _EmptyModel)],
+                            "dummy", fit, pd.DataFrame(), st, CONFIG)
+
+
+def test_grid_skips_nan_recall(monkeypatch, stage_data):
+    import recsys.common.runner as runner
+    fit, hold = stage_data
+    st = build_stage(fit, hold, CONFIG, "validation")
+    real = runner.evaluate_model
+
+    def fake(factory, name, *args, **kwargs):
+        run = real(factory, name, *args, **kwargs)
+        if factory is _MutatingModel:  # pretend the first config produced NaN
+            run.summary["recall"] = float("nan")
+        return run
+
+    monkeypatch.setattr(runner, "evaluate_model", fake)
+    grid_df, best_id, _ = runner.run_validation_grid(
+        [("nan_first", _MutatingModel), ("ok", _EmptyModel)], "dummy", fit, pd.DataFrame(), st, CONFIG
+    )
+    assert best_id == "ok"
+    assert len(grid_df) == 2  # NaN row is still reported in validation_grid.csv
